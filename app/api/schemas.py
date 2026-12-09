@@ -1,0 +1,102 @@
+from __future__ import annotations
+
+from datetime import datetime
+from decimal import Decimal
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from app.domain.entities.claim import ClaimStatus
+from app.domain.entities.evaluation import EvaluationType
+from app.domain.entities.grading_scheme import UEType
+from app.domain.states import GradeSheetStatus
+
+
+class SchemeUpsertRequest(BaseModel):
+    ue_type: UEType
+    cc_weight: Decimal = Field(ge=Decimal("0"), le=Decimal("100"))
+    tp_weight: Decimal = Field(ge=Decimal("0"), le=Decimal("100"))
+    exam_weight: Decimal = Field(ge=Decimal("0"), le=Decimal("100"))
+    pass_mark: Decimal = Field(default=Decimal("10.00"), ge=Decimal("0"), le=Decimal("20"))
+
+
+class SchemeResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    course_id: UUID
+    ue_type: UEType
+    cc_weight: Decimal
+    tp_weight: Decimal
+    exam_weight: Decimal
+    pass_mark: Decimal
+    updated_at: datetime
+
+
+class GradeSheetCreateRequest(BaseModel):
+    student_id: str = Field(min_length=1, max_length=100)
+    course_id: UUID
+    academic_year: str = Field(min_length=4, max_length=20)
+
+
+class GradeSheetResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    student_id: str
+    course_id: UUID
+    academic_year: str
+    status: GradeSheetStatus
+    average: Decimal | None
+    ue_validated: bool | None
+    credits_earned: int
+    version: int
+
+
+class EvaluationEnterRequest(BaseModel):
+    eval_type: EvaluationType
+    raw_score: Decimal | None = Field(default=None, ge=Decimal("0"), le=Decimal("20"))
+    is_absent: bool = False
+    expected_version: int = Field(ge=1)
+    course_teacher_id: str | None = None
+    course_credits: int = Field(default=4, ge=1)
+
+
+class PublishGradesRequest(BaseModel):
+    course_id: UUID
+    academic_year: str = Field(min_length=4, max_length=20)
+    course_credits: int = Field(ge=1)
+
+
+class ClaimCreateRequest(BaseModel):
+    sheet_id: UUID
+    student_id: str = Field(min_length=1, max_length=100)
+    reason: str = Field(min_length=5)
+
+
+class ClaimDecisionRequest(BaseModel):
+    accepted: bool
+    decision_reason: str = Field(min_length=3)
+    reopen_reason: str | None = None
+
+
+class ClaimResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    sheet_id: UUID
+    student_id: str
+    reason: str
+    status: ClaimStatus
+    decision_reason: str | None
+    decided_by: str | None
+
+
+class TranscriptResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    student_id: str
+    academic_year: str
+    total_credits: int
+    content: dict
