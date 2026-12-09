@@ -83,6 +83,7 @@ class ClaimResponse(BaseModel):
     sheet_id: UUID
     student_id: str
     reason: str
+    teacher_opinion: str | None = None
     status: ClaimStatus
     decision_reason: str | None
     decided_by: str | None
@@ -133,3 +134,19 @@ class AuditEntryResponse(BaseModel):
     new_value: dict | None
     reason: str | None
     created_at: datetime
+    
+class ReasonRequest(BaseModel):
+    reason: str = Field(min_length=3)
+
+
+class OpinionRequest(BaseModel):
+    opinion: str = Field(min_length=3)
+
+
+class LockCourseRequest(BaseModel):
+    course_id: UUID
+    academic_year: str = Field(min_length=4, max_length=20)
+
+
+class LockResponse(BaseModel):
+    locked: int

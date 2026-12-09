@@ -49,6 +49,8 @@ from app.api.schemas import (
 from app.domain.entities.claim import ClaimStatus
 from app.domain.states import GradeSheetStatus
 from app.services.grade_entry_service import check_teacher_owns_course
+from app.api.schemas import LockCourseRequest, LockResponse, OpinionRequest, ReasonRequest
+from app.domain.entities.claim import ClaimStateError
 router = APIRouter(prefix="/api/v1/grades", tags=["grades"])
 
 
@@ -65,13 +67,14 @@ def _translate_domain_error(exc: Exception) -> HTTPException:
             PublicationConflictError,
             CourseRefNotFoundError,
             ClaimNotEligibleError,
+            ClaimStateError,
             InvalidStateTransitionError,
             SheetNotEditableError,
         ),
     ):
         return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
     if isinstance(exc, (InvalidSchemeError, SubmissionIncompleteError, ValueError)):
-        return HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+        return HTTPException(status_code=422, detail=str(exc))
     return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
 
 @router.put("/schemes/{course_id}", response_model=SchemeResponse)
@@ -434,5 +437,89 @@ def list_claims(
             offset=offset,
         )
         return [ClaimResponse.model_validate(c) for c in claims]
+    except Exception as exc:
+        raise _translate_domain_error(exc) from exc
+    
+# ---------------------------------------------------------------------------
+# Workflow administrateur et avis de l'enseignant
+# ---------------------------------------------------------------------------
+
+@router.post("/sheets/{sheet_id}/return-for-correction", response_model=GradeSheetResponse)
+def return_for_correction(
+    sheet_id: UUID,
+    payload: ReasonRequest,
+    session: Session = Depends(get_db_session),
+    actor: ActorContext = Depends(get_actor),
+) -> GradeSheetResponse:
+    services = get_services(session)
+    try:
+        sheet = services.workflow_service.return_for_correction(
+            sheet_id=sheet_id,
+            reason=payload.reason,
+            actor_id=actor.actor_id,
+            actor_role=actor.actor_role,
+        )
+        return GradeSheetResponse.model_validate(sheet)
+    except Exception as exc:
+        raise _translate_domain_error(exc) from exc
+
+
+@router.post("/sheets/{sheet_id}/reopen", response_model=GradeSheetResponse)
+def reopen_sheet(
+    sheet_id: UUID,
+    payload: ReasonRequest,
+    session: Session = Depends(get_db_session),
+    actor: ActorContext = Depends(get_actor),
+) -> GradeSheetResponse:
+    services = get_services(session)
+    try:
+        sheet = services.workflow_service.reopen_sheet(
+            sheet_id=sheet_id,
+            reason=payload.reason,
+            actor_id=actor.actor_id,
+            actor_role=actor.actor_role,
+        )
+        return GradeSheetResponse.model_validate(sheet)
+    except Exception as exc:
+        raise _translate_domain_error(exc) from exc
+
+
+@router.post("/lock", response_model=LockResponse)
+def lock_course(
+    payload: LockCourseRequest,
+    session: Session = Depends(get_db_session),
+    actor: ActorContext = Depends(get_actor),
+) -> LockResponse:
+    services = get_services(session)
+    try:
+        count = services.workflow_service.lock_course_sheets(
+            course_id=payload.course_id,
+            academic_year=payload.academic_year,
+            actor_id=actor.actor_id,
+            actor_role=actor.actor_role,
+        )
+        if count == 0:
+            raise PublicationConflictError("Aucune fiche publiée à verrouiller pour cette UE et cette année.")
+        return LockResponse(locked=count)
+    except Exception as exc:
+        raise _translate_domain_error(exc) from exc
+
+
+@router.post("/claims/{claim_id}/opinion", response_model=ClaimResponse)
+def add_claim_opinion(
+    claim_id: UUID,
+    payload: OpinionRequest,
+    session: Session = Depends(get_db_session),
+    actor: ActorContext = Depends(get_actor),
+) -> ClaimResponse:
+    services = get_services(session)
+    try:
+        claim = services.claim_service.add_teacher_opinion(
+            claim_id=claim_id,
+            opinion=payload.opinion,
+            actor_id=actor.actor_id,
+            actor_role=actor.actor_role,
+        )
+        return ClaimResponse.model_validate(claim)
     except Exception as exc:
         raise _translate_domain_error(exc) from exc

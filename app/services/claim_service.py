@@ -10,7 +10,7 @@ from app.domain.states import GradeSheetStatus
 from app.models.grading_models import ClaimModel, CourseRefModel, GradeSheetModel
 from app.repositories.interfaces.grade_sheet_repository import IGradeSheetRepository
 from app.services.audit_service import AuditService
-from app.services.grade_entry_service import SheetNotFoundError
+from app.services.grade_entry_service import NotCourseTeacherError, SheetNotFoundError
 from app.services.grading_scheme_service import ForbiddenActionError
 
 
@@ -73,6 +73,14 @@ class ClaimService:
                 created_at=claim.created_at,
             )
         )
+        self._audit.record(
+            sheet_id=sheet_id,
+            actor_id=actor_id,
+            actor_role=actor_role,
+            action="CLAIM_SUBMITTED",
+            new_value={"claim_id": str(claim.id)},
+            reason=claim.reason,
+        )
         self._session.commit()
         return claim
 
@@ -113,12 +121,27 @@ class ClaimService:
         actor_id: str,
         actor_role: str,
     ) -> Claim:
-        if actor_role.upper() not in {"TEACHER", "ADMIN"}:
+        role = actor_role.upper()
+        if role not in {"TEACHER", "ADMIN"}:
             raise ForbiddenActionError("Seul un enseignant ou administrateur peut donner un avis.")
 
         model = self._session.scalar(select(ClaimModel).where(ClaimModel.id == claim_id))
         if model is None:
             raise ClaimNotFoundError(f"Réclamation introuvable : {claim_id}.")
+
+        if role == "TEACHER":
+            owned_course = self._session.scalar(
+                select(CourseRefModel.course_id)
+                .join(GradeSheetModel, GradeSheetModel.course_id == CourseRefModel.course_id)
+                .where(
+                    GradeSheetModel.id == model.sheet_id,
+                    CourseRefModel.teacher_id == actor_id,
+                )
+            )
+            if owned_course is None:
+                raise NotCourseTeacherError(
+                    "L'enseignant n'est pas responsable de l'UE concernée par cette réclamation."
+                )
 
         domain_claim = _claim_to_domain(model)
         domain_claim.add_opinion(opinion)
@@ -172,6 +195,14 @@ class ClaimService:
             )
         else:
             domain_claim.reject(decided_by=actor_id, decision_reason=decision_reason)
+            self._audit.record(
+                sheet_id=domain_claim.sheet_id,
+                actor_id=actor_id,
+                actor_role=actor_role,
+                action="CLAIM_REJECTED",
+                new_value={"claim_id": str(domain_claim.id)},
+                reason=decision_reason,
+            )
 
         model.status = domain_claim.status
         model.decision_reason = domain_claim.decision_reason

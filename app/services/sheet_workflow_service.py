@@ -17,7 +17,7 @@ class SubmissionIncompleteError(Exception):
 
 
 class SheetWorkflowService:
-    """Transitions de workflow des fiches : soumission, renvoi en correction, clôture."""
+    """Transitions de workflow des fiches : soumission, correction, réouverture, clôture."""
 
     def __init__(
         self,
@@ -92,6 +92,38 @@ class SheetWorkflowService:
             actor_id=actor_id,
             actor_role=actor_role,
             action="SHEET_RETURNED_FOR_CORRECTION",
+            old_value={"status": old_status},
+            new_value={"status": sheet.status.value},
+            reason=reason,
+        )
+        self._session.commit()
+        return sheet
+
+    def reopen_sheet(
+        self,
+        sheet_id: UUID,
+        reason: str,
+        actor_id: str,
+        actor_role: str,
+    ):
+        """Réouverture manuelle d'une fiche publiée (hors réclamation), avec motif obligatoire."""
+        if actor_role.upper() != "ADMIN":
+            raise ForbiddenActionError("Seul un administrateur peut rouvrir une fiche publiée.")
+
+        sheet = self._sheet_repo.get_by_id(sheet_id)
+        if sheet is None:
+            raise SheetNotFoundError(f"Fiche introuvable : {sheet_id}.")
+
+        prev_version = sheet.version
+        old_status = sheet.status.value
+        sheet.reopen(reason=reason, actor_role=actor_role)
+        self._sheet_repo.save(sheet, expected_version=prev_version)
+
+        self._audit.record(
+            sheet_id=sheet.id,
+            actor_id=actor_id,
+            actor_role=actor_role,
+            action="SHEET_REOPENED_MANUALLY",
             old_value={"status": old_status},
             new_value={"status": sheet.status.value},
             reason=reason,
