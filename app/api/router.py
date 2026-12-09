@@ -114,7 +114,13 @@ def upsert_course_ref(
 def create_sheet(
     payload: GradeSheetCreateRequest,
     session: Session = Depends(get_db_session),
+    actor: ActorContext = Depends(get_actor),
 ) -> GradeSheetResponse:
+    if actor.actor_role != "ADMIN":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Seul un administrateur peut créer une fiche de notes.",
+        )
     services = get_services(session)
     existing = services.sheet_repo.get_by_student_course_year(
         student_id=payload.student_id,
@@ -200,12 +206,14 @@ def publish_grades(
 def create_claim(
     payload: ClaimCreateRequest,
     session: Session = Depends(get_db_session),
+    actor: ActorContext = Depends(get_actor),
 ) -> ClaimResponse:
     services = get_services(session)
     try:
         claim = services.claim_service.create_claim(
             sheet_id=payload.sheet_id,
-            student_id=payload.student_id,
+            actor_id=actor.actor_id,
+            actor_role=actor.actor_role,
             reason=payload.reason,
         )
         return ClaimResponse.model_validate(claim)
@@ -240,7 +248,15 @@ def get_transcript(
     student_id: str,
     academic_year: str,
     session: Session = Depends(get_db_session),
+    actor: ActorContext = Depends(get_actor),
 ) -> TranscriptResponse:
+    is_admin = actor.actor_role == "ADMIN"
+    is_owner = actor.actor_role == "STUDENT" and actor.actor_id == student_id
+    if not (is_admin or is_owner):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Accès refusé : un relevé n'est consultable que par l'administrateur ou l'étudiant concerné.",
+        )
     services = get_services(session)
     transcript = services.transcript_service.generate_transcript(
         student_id=student_id,

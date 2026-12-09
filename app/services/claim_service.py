@@ -50,16 +50,19 @@ class ClaimService:
         self._sheet_repo = sheet_repo
         self._audit = audit_service
 
-    def create_claim(self, sheet_id: UUID, student_id: str, reason: str) -> Claim:
+    def create_claim(self, sheet_id: UUID, actor_id: str, actor_role: str, reason: str) -> Claim:
+        if actor_role.upper() != "STUDENT":
+            raise ForbiddenActionError("Seul un étudiant peut déposer une réclamation.")
+
         sheet = self._sheet_repo.get_by_id(sheet_id)
         if sheet is None:
             raise SheetNotFoundError(f"Fiche introuvable : {sheet_id}.")
-        if sheet.student_id != student_id:
-            raise ClaimNotEligibleError("L'étudiant ne peut déposer une réclamation que sur sa propre fiche.")
+        if sheet.student_id != actor_id:
+            raise ForbiddenActionError("L'étudiant ne peut déposer une réclamation que sur sa propre fiche.")
         if sheet.status != GradeSheetStatus.PUBLISHED:
             raise ClaimNotEligibleError("Une réclamation n'est possible que sur une fiche publiée.")
 
-        claim = Claim(sheet_id=sheet_id, student_id=student_id, reason=reason.strip())
+        claim = Claim(sheet_id=sheet_id, student_id=actor_id, reason=reason.strip())
         self._session.add(
             ClaimModel(
                 id=claim.id,

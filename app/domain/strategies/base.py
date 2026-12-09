@@ -29,6 +29,7 @@ class CalculationResult:
     average: Decimal
     ue_validated: bool
     credits_earned: int
+    has_absence: bool = False
 
 
 class IAverageStrategy(ABC):

@@ -11,6 +11,7 @@ from app.main import app
 
 ADMIN = {"X-Actor-Id": "admin-1", "X-Actor-Role": "ADMIN"}
 TEACHER = {"X-Actor-Id": "prof-1", "X-Actor-Role": "TEACHER"}
+STUDENT = {"X-Actor-Id": "stu-claim-001", "X-Actor-Role": "STUDENT"}
 
 
 def test_api_claim_reopens_published_sheet_and_conflict_guards_work() -> None:
@@ -53,47 +54,28 @@ def test_api_claim_reopens_published_sheet_and_conflict_guards_work() -> None:
         r_ref = client.put(
             f"/api/v1/grades/course-refs/{course_id}",
             headers=ADMIN,
-            json={
-                "code": "INF4057",
-                "title": "Architecture",
-                "credits": 4,
-                "teacher_id": "prof-1",
-            },
+            json={"code": "INF4057", "title": "Architecture", "credits": 4, "teacher_id": "prof-1"},
         )
         assert r_ref.status_code == 200, r_ref.json()
 
-        r_sheet = client.post(
-            "/api/v1/grades/sheets",
-            json={
-                "student_id": student_id,
-                "course_id": course_id,
-                "academic_year": academic_year,
-            },
-        )
-        assert r_sheet.status_code == 201
+        sheet_body = {
+            "student_id": student_id,
+            "course_id": course_id,
+            "academic_year": academic_year,
+        }
+        r_sheet = client.post("/api/v1/grades/sheets", headers=ADMIN, json=sheet_body)
+        assert r_sheet.status_code == 201, r_sheet.json()
         sheet_id = r_sheet.json()["id"]
 
         # Doublon de fiche -> 409
-        r_dup = client.post(
-            "/api/v1/grades/sheets",
-            json={
-                "student_id": student_id,
-                "course_id": course_id,
-                "academic_year": academic_year,
-            },
-        )
+        r_dup = client.post("/api/v1/grades/sheets", headers=ADMIN, json=sheet_body)
         assert r_dup.status_code == 409
 
         # Saisie CC (version 1 -> 2)
         r_cc = client.post(
             f"/api/v1/grades/sheets/{sheet_id}/evaluations",
             headers=TEACHER,
-            json={
-                "eval_type": "CC",
-                "raw_score": "10.00",
-                "is_absent": False,
-                "expected_version": 1,
-            },
+            json={"eval_type": "CC", "raw_score": "10.00", "is_absent": False, "expected_version": 1},
         )
         assert r_cc.status_code == 200, r_cc.json()
 
@@ -101,12 +83,7 @@ def test_api_claim_reopens_published_sheet_and_conflict_guards_work() -> None:
         r_stale = client.post(
             f"/api/v1/grades/sheets/{sheet_id}/evaluations",
             headers=TEACHER,
-            json={
-                "eval_type": "EXAM",
-                "raw_score": "12.00",
-                "is_absent": False,
-                "expected_version": 1,
-            },
+            json={"eval_type": "EXAM", "raw_score": "12.00", "is_absent": False, "expected_version": 1},
         )
         assert r_stale.status_code == 409
 
@@ -114,48 +91,33 @@ def test_api_claim_reopens_published_sheet_and_conflict_guards_work() -> None:
         r_exam = client.post(
             f"/api/v1/grades/sheets/{sheet_id}/evaluations",
             headers=TEACHER,
-            json={
-                "eval_type": "EXAM",
-                "raw_score": "11.00",
-                "is_absent": False,
-                "expected_version": 2,
-            },
+            json={"eval_type": "EXAM", "raw_score": "11.00", "is_absent": False, "expected_version": 2},
         )
         assert r_exam.status_code == 200, r_exam.json()
 
-        # Soumission (version 3 -> 4)
-        r_submit = client.post(
-            f"/api/v1/grades/sheets/{sheet_id}/submit",
-            headers=TEACHER,
-        )
+        # Soumission (3 -> 4) puis publication (4 -> 5)
+        r_submit = client.post(f"/api/v1/grades/sheets/{sheet_id}/submit", headers=TEACHER)
         assert r_submit.status_code == 200, r_submit.json()
 
-        # Publication (version 4 -> 5)
         r_publish = client.post(
             "/api/v1/grades/publish",
             headers=ADMIN,
-            json={
-                "course_id": course_id,
-                "academic_year": academic_year,
-            },
+            json={"course_id": course_id, "academic_year": academic_year},
         )
         assert r_publish.status_code == 200, r_publish.json()
-        # (10 * 40 + 11 * 60) / 100 = 10.60 -> UE validée, 4 crédits (lus dans course_refs)
         assert r_publish.json()[0]["credits_earned"] == 4
 
-        # Création de réclamation sur la fiche publiée
+        # Réclamation déposée par l'étudiant propriétaire (l'identité vient de l'en-tête)
         r_claim = client.post(
             "/api/v1/grades/claims",
-            json={
-                "sheet_id": sheet_id,
-                "student_id": student_id,
-                "reason": "Erreur de report sur la copie d'examen final.",
-            },
+            headers=STUDENT,
+            json={"sheet_id": sheet_id, "reason": "Erreur de report sur la copie d'examen final."},
         )
-        assert r_claim.status_code == 201
+        assert r_claim.status_code == 201, r_claim.json()
+        assert r_claim.json()["student_id"] == student_id
         claim_id = r_claim.json()["id"]
 
-        # Décision acceptée par un administrateur -> réouverture (version 5 -> 6)
+        # Décision acceptée par un administrateur -> réouverture (5 -> 6)
         r_decide = client.post(
             f"/api/v1/grades/claims/{claim_id}/decision",
             headers=ADMIN,
@@ -172,12 +134,7 @@ def test_api_claim_reopens_published_sheet_and_conflict_guards_work() -> None:
         r_reopen_exam = client.post(
             f"/api/v1/grades/sheets/{sheet_id}/evaluations",
             headers=TEACHER,
-            json={
-                "eval_type": "EXAM",
-                "raw_score": "15.00",
-                "is_absent": False,
-                "expected_version": 6,
-            },
+            json={"eval_type": "EXAM", "raw_score": "15.00", "is_absent": False, "expected_version": 6},
         )
         assert r_reopen_exam.status_code == 200, r_reopen_exam.json()
     finally:

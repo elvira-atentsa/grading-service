@@ -11,6 +11,7 @@ from app.main import app
 
 ADMIN = {"X-Actor-Id": "admin-1", "X-Actor-Role": "ADMIN"}
 TEACHER = {"X-Actor-Id": "prof-1", "X-Actor-Role": "TEACHER"}
+STUDENT = {"X-Actor-Id": "stu-api-001", "X-Actor-Role": "STUDENT"}
 
 
 def test_api_scheme_entry_submit_publish_and_transcript() -> None:
@@ -53,35 +54,26 @@ def test_api_scheme_entry_submit_publish_and_transcript() -> None:
         r_ref = client.put(
             f"/api/v1/grades/course-refs/{course_id}",
             headers=ADMIN,
-            json={
-                "code": "INF4057",
-                "title": "Architecture",
-                "credits": 6,
-                "teacher_id": "prof-1",
-            },
+            json={"code": "INF4057", "title": "Architecture", "credits": 6, "teacher_id": "prof-1"},
         )
         assert r_ref.status_code == 200, r_ref.json()
 
         r_sheet = client.post(
             "/api/v1/grades/sheets",
+            headers=ADMIN,
             json={
                 "student_id": student_id,
                 "course_id": course_id,
                 "academic_year": academic_year,
             },
         )
-        assert r_sheet.status_code == 201
+        assert r_sheet.status_code == 201, r_sheet.json()
         sheet_id = r_sheet.json()["id"]
 
         r_cc = client.post(
             f"/api/v1/grades/sheets/{sheet_id}/evaluations",
             headers=TEACHER,
-            json={
-                "eval_type": "CC",
-                "raw_score": "14.00",
-                "is_absent": False,
-                "expected_version": 1,
-            },
+            json={"eval_type": "CC", "raw_score": "14.00", "is_absent": False, "expected_version": 1},
         )
         assert r_cc.status_code == 200, r_cc.json()
         assert r_cc.json()["version"] == 2
@@ -89,29 +81,18 @@ def test_api_scheme_entry_submit_publish_and_transcript() -> None:
         r_exam = client.post(
             f"/api/v1/grades/sheets/{sheet_id}/evaluations",
             headers=TEACHER,
-            json={
-                "eval_type": "EXAM",
-                "raw_score": "16.00",
-                "is_absent": False,
-                "expected_version": 2,
-            },
+            json={"eval_type": "EXAM", "raw_score": "16.00", "is_absent": False, "expected_version": 2},
         )
         assert r_exam.status_code == 200, r_exam.json()
 
-        r_submit = client.post(
-            f"/api/v1/grades/sheets/{sheet_id}/submit",
-            headers=TEACHER,
-        )
+        r_submit = client.post(f"/api/v1/grades/sheets/{sheet_id}/submit", headers=TEACHER)
         assert r_submit.status_code == 200, r_submit.json()
         assert r_submit.json()["status"] == "SUBMITTED"
 
         r_publish = client.post(
             "/api/v1/grades/publish",
             headers=ADMIN,
-            json={
-                "course_id": course_id,
-                "academic_year": academic_year,
-            },
+            json={"course_id": course_id, "academic_year": academic_year},
         )
         assert r_publish.status_code == 200, r_publish.json()
         assert r_publish.json()[0]["status"] == "PUBLISHED"
@@ -121,9 +102,10 @@ def test_api_scheme_entry_submit_publish_and_transcript() -> None:
 
         r_transcript = client.get(
             f"/api/v1/grades/transcripts/{student_id}",
+            headers=STUDENT,
             params={"academic_year": academic_year},
         )
-        assert r_transcript.status_code == 200
+        assert r_transcript.status_code == 200, r_transcript.json()
         assert r_transcript.json()["total_credits"] == 6
     finally:
         app.dependency_overrides.clear()

@@ -20,7 +20,7 @@ from app.repositories.interfaces.course_ref_repository import CourseRef
 from app.services.audit_service import AuditService
 from app.services.claim_service import ClaimService
 from app.services.grade_entry_service import GradeEntryService
-from app.services.grading_scheme_service import GradingSchemeService
+from app.services.grading_scheme_service import ForbiddenActionError, GradingSchemeService
 from app.services.transcript_service import TranscriptService
 
 
@@ -92,10 +92,11 @@ def test_claim_accepted_reopens_sheet_and_transcript_aggregates_credits(db_sessi
     assert transcript.total_credits == 6
     assert len(transcript.content["courses"]) == 1
 
-    # 2. Réclamation déposée par l'étudiant puis acceptée par l'admin
+    # 2. Réclamation déposée par l'étudiant propriétaire puis acceptée par l'admin
     claim = claim_service.create_claim(
         sheet_id=sheet.id,
-        student_id=student_id,
+        actor_id=student_id,
+        actor_role="STUDENT",
         reason="Erreur de report de note d'examen.",
     )
     decided = claim_service.decide_claim(
@@ -119,3 +120,52 @@ def test_claim_accepted_reopens_sheet_and_transcript_aggregates_credits(db_sessi
         )
     ).all()
     assert len(reopen_audits) == 1
+
+
+def test_claim_is_refused_for_non_student_or_other_student(db_session: Session) -> None:
+    sheet_repo = SqlAlchemyGradeSheetRepository(db_session)
+    scheme_repo = SqlAlchemySchemeRepository(db_session)
+    course_ref_repo = SqlAlchemyCourseRefRepository(db_session)
+    audit_service = AuditService(db_session)
+
+    scheme_service = GradingSchemeService(db_session, scheme_repo, sheet_repo)
+    entry_service = GradeEntryService(db_session, sheet_repo, scheme_repo, course_ref_repo, audit_service)
+    claim_service = ClaimService(db_session, sheet_repo, audit_service)
+
+    course_id = uuid4()
+    course_ref_repo.upsert(
+        CourseRef(course_id=course_id, code="INF4057", title="Architecture", credits=6, teacher_id="teacher-1")
+    )
+    db_session.commit()
+
+    scheme_service.upsert_scheme(
+        course_id=course_id,
+        ue_type=UEType.THEORY,
+        cc_weight_raw="40",
+        tp_weight_raw="0",
+        exam_weight_raw="60",
+        actor_role="ADMIN",
+    )
+
+    sheet = GradeSheet(student_id="stu-owner", course_id=course_id, academic_year="2026-2027")
+    sheet.set_evaluation(EvaluationType.CC, Score.from_raw("14.00"), author="teacher-1")
+    sheet.set_evaluation(EvaluationType.EXAM, Score.from_raw("12.00"), author="teacher-1")
+    sheet.submit(actor_role="TEACHER")
+    sheet_repo.add(sheet)
+    db_session.commit()
+
+    entry_service.publish_course_grades(
+        course_id=course_id,
+        academic_year="2026-2027",
+        actor_id="admin-1",
+        actor_role="ADMIN",
+    )
+
+    with pytest.raises(ForbiddenActionError):
+        claim_service.create_claim(
+            sheet_id=sheet.id, actor_id="teacher-1", actor_role="TEACHER", reason="Tentative non autorisée."
+        )
+    with pytest.raises(ForbiddenActionError):
+        claim_service.create_claim(
+            sheet_id=sheet.id, actor_id="stu-other", actor_role="STUDENT", reason="Fiche d'un autre étudiant."
+        )

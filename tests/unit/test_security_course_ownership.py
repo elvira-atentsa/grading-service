@@ -38,15 +38,18 @@ def _client() -> TestClient:
 def _setup(client: TestClient, with_ref: bool = True) -> tuple[str, str]:
     course_id = str(uuid4())
     if with_ref:
-        client.put(
+        r_ref = client.put(
             f"/api/v1/grades/course-refs/{course_id}",
             headers=ADMIN,
             json={"code": "INF4057", "title": "Archi", "credits": 6, "teacher_id": "prof-1"},
         )
+        assert r_ref.status_code == 200, r_ref.json()
     r = client.post(
         "/api/v1/grades/sheets",
+        headers=ADMIN,
         json={"student_id": "stu-1", "course_id": course_id, "academic_year": YEAR},
     )
+    assert r.status_code == 201, r.json()
     return course_id, r.json()["id"]
 
 
@@ -87,18 +90,22 @@ def test_credits_come_from_course_ref_not_from_client() -> None:
     client = _client()
     try:
         course_id, sheet_id = _setup(client)
-        client.put(
+        r_scheme = client.put(
             f"/api/v1/grades/schemes/{course_id}",
             headers=ADMIN,
             json={"ue_type": "THEORY", "cc_weight": "40", "tp_weight": "0", "exam_weight": "60"},
         )
+        assert r_scheme.status_code == 200, r_scheme.json()
         url = f"/api/v1/grades/sheets/{sheet_id}/evaluations"
         # Le client essaie d'imposer 99 crédits : la valeur doit être ignorée.
-        client.post(url, headers=OWNER, json={
+        r1 = client.post(url, headers=OWNER, json={
             "eval_type": "CC", "raw_score": "14", "expected_version": 1, "course_credits": 99})
-        client.post(url, headers=OWNER, json={
+        assert r1.status_code == 200, r1.json()
+        r2 = client.post(url, headers=OWNER, json={
             "eval_type": "EXAM", "raw_score": "16", "expected_version": 2, "course_credits": 99})
-        client.post(f"/api/v1/grades/sheets/{sheet_id}/submit", headers=OWNER)
+        assert r2.status_code == 200, r2.json()
+        r3 = client.post(f"/api/v1/grades/sheets/{sheet_id}/submit", headers=OWNER)
+        assert r3.status_code == 200, r3.json()
         r = client.post(
             "/api/v1/grades/publish",
             headers=ADMIN,

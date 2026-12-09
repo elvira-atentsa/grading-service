@@ -11,19 +11,51 @@ from app.domain.strategies.base import (
     round_grade,
 )
 
+ZERO = Decimal("0")
 
-def _effective_exam_score(evaluations: dict[str, Evaluation]) -> Decimal:
-    exam = evaluations.get(EvaluationType.EXAM.value)
+
+def component_value(
+    evaluations: dict[str, Evaluation],
+    eval_type: EvaluationType,
+    label: str,
+) -> tuple[Decimal, bool]:
+    """Retourne (valeur, absent). ABS compte 0 ; une composante jamais saisie bloque le calcul."""
+    ev = evaluations.get(eval_type.value)
+    if ev is None:
+        raise DomainCalculationError(f"Note de {label} manquante.")
+    if ev.score.is_absent or ev.score.value is None:
+        return ZERO, True
+    return ev.score.value, False
+
+
+def effective_exam(evaluations: dict[str, Evaluation]) -> tuple[Decimal, bool]:
+    """Note d'examen retenue : le rattrapage la remplace s'il est supérieur (absence comprise)."""
+    exam_val, exam_absent = component_value(evaluations, EvaluationType.EXAM, "l'examen")
     resit = evaluations.get(EvaluationType.RESIT.value)
-
-    if exam is None or exam.score.is_absent or exam.score.value is None:
-        raise DomainCalculationError("Note d'examen manquante ou marquée ABS.")
-
-    exam_val = exam.score.value
     if resit is not None and not resit.score.is_absent and resit.score.value is not None:
         if resit.score.value > exam_val:
-            return resit.score.value
-    return exam_val
+            return resit.score.value, False
+    return exam_val, exam_absent
+
+
+def build_result(
+    weighted_sum: Decimal,
+    total_weight: Decimal,
+    scheme: GradingScheme,
+    course_credits: int,
+    has_absence: bool,
+) -> CalculationResult:
+    if total_weight <= ZERO:
+        raise DomainCalculationError("La somme des poids applicables est nulle.")
+    average = round_grade(weighted_sum / total_weight)
+    validated = average >= scheme.pass_mark and not has_absence
+    credits = course_credits if validated else 0
+    return CalculationResult(
+        average=average,
+        ue_validated=validated,
+        credits_earned=credits,
+        has_absence=has_absence,
+    )
 
 
 class TheoryAverageStrategy(IAverageStrategy):
@@ -35,17 +67,9 @@ class TheoryAverageStrategy(IAverageStrategy):
         scheme: GradingScheme,
         course_credits: int,
     ) -> CalculationResult:
-        cc = evaluations.get(EvaluationType.CC.value)
-        if cc is None or cc.score.is_absent or cc.score.value is None:
-            raise DomainCalculationError("Note de CC manquante ou marquée ABS.")
+        cc_val, cc_absent = component_value(evaluations, EvaluationType.CC, "CC")
+        exam_val, exam_absent = effective_exam(evaluations)
 
-        exam_val = _effective_exam_score(evaluations)
         total_weight = scheme.cc_weight.value + scheme.exam_weight.value
-        if total_weight <= Decimal("0"):
-            raise DomainCalculationError("Poids CC + Examen nul pour une UE théorique.")
-
-        weighted_sum = (cc.score.value * scheme.cc_weight.value) + (exam_val * scheme.exam_weight.value)
-        average = round_grade(weighted_sum / total_weight)
-        validated = average >= scheme.pass_mark
-        credits = course_credits if validated else 0
-        return CalculationResult(average=average, ue_validated=validated, credits_earned=credits)
+        weighted_sum = (cc_val * scheme.cc_weight.value) + (exam_val * scheme.exam_weight.value)
+        return build_result(weighted_sum, total_weight, scheme, course_credits, cc_absent or exam_absent)

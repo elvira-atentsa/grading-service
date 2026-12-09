@@ -158,17 +158,22 @@ class GradeEntryService:
         if not sheets:
             raise PublicationConflictError("Aucune fiche trouvée pour cette UE et cette année académique.")
 
-        non_submitted = [s for s in sheets if s.status != GradeSheetStatus.SUBMITTED]
-        if non_submitted:
+        open_sheets = [s for s in sheets if s.status == GradeSheetStatus.OPEN]
+        if open_sheets:
             raise PublicationConflictError(
-                "Publication refusée : toutes les fiches de l'UE doivent être au statut SUBMITTED."
+                f"Publication refusée : {len(open_sheets)} fiche(s) encore ouverte(s) (saisie non soumise)."
+            )
+        to_publish = [s for s in sheets if s.status == GradeSheetStatus.SUBMITTED]
+        if not to_publish:
+            raise PublicationConflictError(
+                "Aucune fiche soumise à publier pour cette UE et cette année académique."
             )
 
         strategy = AverageStrategyFactory.for_ue_type(scheme.ue_type)
         now = datetime.now(timezone.utc)
         published_sheets: list[GradeSheet] = []
 
-        for sheet in sheets:
+        for sheet in to_publish:
             prev_version = sheet.version
             old_status = sheet.status.value
             sheet.compute(strategy=strategy, scheme=scheme, course_credits=ref.credits, now=now)

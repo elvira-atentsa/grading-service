@@ -4,7 +4,7 @@ import os
 from collections.abc import Generator
 from dataclasses import dataclass
 
-from fastapi import Header
+from fastapi import Header, HTTPException
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.database.session import create_db_engine, create_session_factory
@@ -36,11 +36,22 @@ class ActorContext:
     actor_role: str
 
 
+VALID_ROLES = {"ADMIN", "TEACHER", "STUDENT"}
+
+
 def get_actor(
-    x_actor_id: str = Header(default="anonymous"),
-    x_actor_role: str = Header(default="STUDENT"),
+    x_actor_id: str | None = Header(default=None),
+    x_actor_role: str | None = Header(default=None),
 ) -> ActorContext:
-    return ActorContext(actor_id=x_actor_id, actor_role=x_actor_role.upper())
+    if not x_actor_id or not x_actor_role:
+        raise HTTPException(
+            status_code=401,
+            detail="Identité de l'acteur manquante (en-têtes X-Actor-Id et X-Actor-Role).",
+        )
+    role = x_actor_role.upper()
+    if role not in VALID_ROLES:
+        raise HTTPException(status_code=403, detail=f"Rôle inconnu : {x_actor_role}.")
+    return ActorContext(actor_id=x_actor_id, actor_role=role)
 
 
 def get_db_session() -> Generator[Session, None, None]:

@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+from decimal import Decimal
+
 from app.domain.entities.evaluation import Evaluation, EvaluationType
 from app.domain.entities.grading_scheme import GradingScheme
-from app.domain.strategies.base import CalculationResult, IAverageStrategy, round_grade
-from app.domain.strategies.theory import DomainCalculationError
+from app.domain.strategies.base import CalculationResult, IAverageStrategy
+from app.domain.strategies.theory import build_result, component_value
 
 
 class InternshipAverageStrategy(IAverageStrategy):
@@ -15,15 +17,5 @@ class InternshipAverageStrategy(IAverageStrategy):
         scheme: GradingScheme,
         course_credits: int,
     ) -> CalculationResult:
-        internship_eval = evaluations.get(EvaluationType.INTERNSHIP.value)
-        if (
-            internship_eval is None
-            or internship_eval.score.is_absent
-            or internship_eval.score.value is None
-        ):
-            raise DomainCalculationError("Note de stage manquante ou marquée ABS.")
-
-        average = round_grade(internship_eval.score.value)
-        validated = average >= scheme.pass_mark
-        credits = course_credits if validated else 0
-        return CalculationResult(average=average, ue_validated=validated, credits_earned=credits)
+        value, absent = component_value(evaluations, EvaluationType.INTERNSHIP, "stage")
+        return build_result(value, Decimal("1"), scheme, course_credits, absent)

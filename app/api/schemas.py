@@ -67,7 +67,6 @@ class PublishGradesRequest(BaseModel):
 
 class ClaimCreateRequest(BaseModel):
     sheet_id: UUID
-    student_id: str = Field(min_length=1, max_length=100)
     reason: str = Field(min_length=5)
 
 
