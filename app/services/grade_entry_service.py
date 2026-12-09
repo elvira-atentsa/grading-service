@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any
@@ -9,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.domain.entities.evaluation import EvaluationType
 from app.domain.entities.grade_sheet import GradeSheet
+from app.domain.entities.grading_scheme import GradingScheme
 from app.domain.states import GradeSheetStatus
 from app.domain.strategies.base import DomainCalculationError
 from app.domain.strategies.factory import AverageStrategyFactory
@@ -30,11 +32,29 @@ class NotCourseTeacherError(Exception):
 
 
 class PublicationConflictError(Exception):
-    """Levée lorsque toutes les fiches d'une UE ne sont pas prêtes pour la publication."""
+    """Levée lorsque les fiches d'une UE ne sont pas prêtes pour la publication."""
 
 
 class CourseRefNotFoundError(Exception):
     """Levée lorsque l'UE n'est pas référencée dans le Grading Service."""
+
+
+class BulkEntryError(Exception):
+    """Levée lorsqu'une ligne d'une saisie en lot échoue ; porte l'étudiant et la cause."""
+
+    def __init__(self, student_id: str, cause: Exception) -> None:
+        super().__init__(f"Étudiant {student_id} : {cause}")
+        self.student_id = student_id
+        self.cause = cause
+
+
+@dataclass(frozen=True)
+class BulkEntry:
+    """Une ligne de saisie en lot : la note (ou l'absence) d'un étudiant."""
+
+    student_id: str
+    raw_score: Decimal | int | str | None
+    is_absent: bool = False
 
 
 def check_teacher_owns_course(
@@ -64,7 +84,7 @@ def _serialize_eval(sheet: GradeSheet, eval_type: EvaluationType) -> dict[str, A
 
 
 class GradeEntryService:
-    """Cas d'usage UC3 (saisie de note) et UC5 (publication des résultats d'une UE)."""
+    """Cas d'usage UC3 (saisie de note, unitaire ou en lot) et UC5 (publication d'une UE)."""
 
     def __init__(
         self,
@@ -79,6 +99,48 @@ class GradeEntryService:
         self._scheme_repo = scheme_repo
         self._course_ref_repo = course_ref_repo
         self._audit = audit_service
+
+    def _apply_evaluation(
+        self,
+        sheet: GradeSheet,
+        ref: CourseRef,
+        scheme: GradingScheme | None,
+        eval_type: EvaluationType,
+        raw_score: Decimal | int | str | None,
+        is_absent: bool,
+        expected_version: int,
+        actor_id: str,
+        role: str,
+        reason: str | None = None,
+    ) -> None:
+        """Applique une note sur une fiche (sans commit) : saisie, calcul provisoire, sauvegarde, audit."""
+        old_eval = _serialize_eval(sheet, eval_type)
+        old_average = str(sheet.average) if sheet.average is not None else None
+
+        score = Score.absent() if is_absent else Score.from_raw(raw_score, is_absent=False)
+        sheet.set_evaluation(eval_type=eval_type, score=score, author=actor_id)
+
+        if scheme is not None:
+            try:
+                strategy = AverageStrategyFactory.for_ue_type(scheme.ue_type)
+                sheet.compute(strategy=strategy, scheme=scheme, course_credits=ref.credits)
+            except DomainCalculationError:
+                # Notes incomplètes : la moyenne provisoire reste inchangée
+                pass
+
+        self._sheet_repo.save(sheet, expected_version=expected_version)
+
+        new_eval = _serialize_eval(sheet, eval_type)
+        new_average = str(sheet.average) if sheet.average is not None else None
+        self._audit.record(
+            sheet_id=sheet.id,
+            actor_id=actor_id,
+            actor_role=role,
+            action="EVALUATION_UPSERTED",
+            old_value={"evaluation": old_eval, "average": old_average},
+            new_value={"evaluation": new_eval, "average": new_average},
+            reason=reason,
+        )
 
     def enter_evaluation(
         self,
@@ -101,36 +163,73 @@ class GradeEntryService:
         ref = check_teacher_owns_course(
             self._course_ref_repo.get(sheet.course_id), sheet.course_id, role, actor_id
         )
-
-        old_eval = _serialize_eval(sheet, eval_type)
-        old_average = str(sheet.average) if sheet.average is not None else None
-
-        score = Score.absent() if is_absent else Score.from_raw(raw_score, is_absent=False)
-        sheet.set_evaluation(eval_type=eval_type, score=score, author=actor_id)
-
         scheme = self._scheme_repo.get_by_course_id(sheet.course_id)
-        if scheme is not None:
-            try:
-                strategy = AverageStrategyFactory.for_ue_type(scheme.ue_type)
-                sheet.compute(strategy=strategy, scheme=scheme, course_credits=ref.credits)
-            except DomainCalculationError:
-                # Notes incomplètes ou absentes : la moyenne provisoire reste inchangée
-                pass
 
-        self._sheet_repo.save(sheet, expected_version=expected_version)
-
-        new_eval = _serialize_eval(sheet, eval_type)
-        new_average = str(sheet.average) if sheet.average is not None else None
-        self._audit.record(
-            sheet_id=sheet.id,
+        self._apply_evaluation(
+            sheet=sheet,
+            ref=ref,
+            scheme=scheme,
+            eval_type=eval_type,
+            raw_score=raw_score,
+            is_absent=is_absent,
+            expected_version=expected_version,
             actor_id=actor_id,
-            actor_role=role,
-            action="EVALUATION_UPSERTED",
-            old_value={"evaluation": old_eval, "average": old_average},
-            new_value={"evaluation": new_eval, "average": new_average},
+            role=role,
         )
         self._session.commit()
         return sheet
+
+    def enter_evaluations_bulk(
+        self,
+        course_id: UUID,
+        academic_year: str,
+        eval_type: EvaluationType,
+        entries: list[BulkEntry],
+        actor_id: str,
+        actor_role: str,
+    ) -> list[GradeSheet]:
+        """Saisie en lot, tout ou rien : une seule ligne en erreur annule l'ensemble."""
+        role = actor_role.upper()
+        if role not in {"TEACHER", "ADMIN"}:
+            raise ForbiddenActionError("Seul un enseignant ou administrateur peut saisir une note.")
+
+        ref = check_teacher_owns_course(self._course_ref_repo.get(course_id), course_id, role, actor_id)
+
+        student_ids = [e.student_id for e in entries]
+        if len(set(student_ids)) != len(student_ids):
+            raise ValueError("La saisie en lot contient un étudiant en double.")
+
+        scheme = self._scheme_repo.get_by_course_id(course_id)
+        updated: list[GradeSheet] = []
+        for entry in entries:
+            try:
+                sheet = self._sheet_repo.get_by_student_course_year(
+                    student_id=entry.student_id,
+                    course_id=course_id,
+                    academic_year=academic_year,
+                )
+                if sheet is None:
+                    raise SheetNotFoundError(
+                        "Aucune fiche pour cet étudiant, cette UE et cette année académique."
+                    )
+                self._apply_evaluation(
+                    sheet=sheet,
+                    ref=ref,
+                    scheme=scheme,
+                    eval_type=eval_type,
+                    raw_score=entry.raw_score,
+                    is_absent=entry.is_absent,
+                    expected_version=sheet.version,
+                    actor_id=actor_id,
+                    role=role,
+                    reason="Saisie en lot",
+                )
+            except Exception as exc:
+                raise BulkEntryError(entry.student_id, exc) from exc
+            updated.append(sheet)
+
+        self._session.commit()
+        return updated
 
     def publish_course_grades(
         self,

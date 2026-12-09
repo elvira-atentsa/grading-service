@@ -150,3 +150,14 @@ class LockCourseRequest(BaseModel):
 
 class LockResponse(BaseModel):
     locked: int
+    
+class BulkEntryItem(BaseModel):
+    student_id: str = Field(min_length=1, max_length=100)
+    raw_score: Decimal | None = Field(default=None, ge=Decimal("0"), le=Decimal("20"))
+    is_absent: bool = False
+
+
+class BulkEvaluationRequest(BaseModel):
+    academic_year: str = Field(min_length=4, max_length=20)
+    eval_type: EvaluationType
+    entries: list[BulkEntryItem] = Field(min_length=1, max_length=500)

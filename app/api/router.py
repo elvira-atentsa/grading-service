@@ -51,6 +51,9 @@ from app.domain.states import GradeSheetStatus
 from app.services.grade_entry_service import check_teacher_owns_course
 from app.api.schemas import LockCourseRequest, LockResponse, OpinionRequest, ReasonRequest
 from app.domain.entities.claim import ClaimStateError
+from app.api.schemas import BulkEvaluationRequest
+from app.services.grade_entry_service import BulkEntry, BulkEntryError
+
 router = APIRouter(prefix="/api/v1/grades", tags=["grades"])
 
 
@@ -521,5 +524,35 @@ def add_claim_opinion(
             actor_role=actor.actor_role,
         )
         return ClaimResponse.model_validate(claim)
+    except Exception as exc:
+        raise _translate_domain_error(exc) from exc
+    
+@router.post("/courses/{course_id}/evaluations/bulk", response_model=list[GradeSheetResponse])
+def enter_evaluations_bulk(
+    course_id: UUID,
+    payload: BulkEvaluationRequest,
+    session: Session = Depends(get_db_session),
+    actor: ActorContext = Depends(get_actor),
+) -> list[GradeSheetResponse]:
+    services = get_services(session)
+    try:
+        sheets = services.entry_service.enter_evaluations_bulk(
+            course_id=course_id,
+            academic_year=payload.academic_year,
+            eval_type=payload.eval_type,
+            entries=[
+                BulkEntry(student_id=e.student_id, raw_score=e.raw_score, is_absent=e.is_absent)
+                for e in payload.entries
+            ],
+            actor_id=actor.actor_id,
+            actor_role=actor.actor_role,
+        )
+        return [GradeSheetResponse.model_validate(s) for s in sheets]
+    except BulkEntryError as exc:
+        http_exc = _translate_domain_error(exc.cause)
+        raise HTTPException(
+            status_code=http_exc.status_code,
+            detail=f"Étudiant {exc.student_id} : {http_exc.detail}",
+        ) from exc
     except Exception as exc:
         raise _translate_domain_error(exc) from exc
