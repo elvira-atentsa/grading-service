@@ -14,6 +14,7 @@ from app.domain.strategies.base import DomainCalculationError
 from app.domain.strategies.factory import AverageStrategyFactory
 from app.domain.value_objects import Score
 from app.models.grading_models import OutboxEventModel
+from app.repositories.interfaces.course_ref_repository import CourseRef, ICourseRefRepository
 from app.repositories.interfaces.grade_sheet_repository import IGradeSheetRepository
 from app.repositories.interfaces.scheme_repository import ISchemeRepository
 from app.services.audit_service import AuditService
@@ -30,6 +31,24 @@ class NotCourseTeacherError(Exception):
 
 class PublicationConflictError(Exception):
     """Levée lorsque toutes les fiches d'une UE ne sont pas prêtes pour la publication."""
+
+
+class CourseRefNotFoundError(Exception):
+    """Levée lorsque l'UE n'est pas référencée dans le Grading Service."""
+
+
+def check_teacher_owns_course(
+    ref: CourseRef | None,
+    course_id: UUID,
+    role: str,
+    actor_id: str,
+) -> CourseRef:
+    """Vérifie l'UE et, pour un enseignant, qu'il en est le responsable (RG6)."""
+    if ref is None:
+        raise CourseRefNotFoundError(f"UE {course_id} non référencée dans le Grading Service.")
+    if role == "TEACHER" and ref.teacher_id != actor_id:
+        raise NotCourseTeacherError("L'enseignant n'est pas responsable de cette UE.")
+    return ref
 
 
 def _serialize_eval(sheet: GradeSheet, eval_type: EvaluationType) -> dict[str, Any] | None:
@@ -52,11 +71,13 @@ class GradeEntryService:
         session: Session,
         sheet_repo: IGradeSheetRepository,
         scheme_repo: ISchemeRepository,
+        course_ref_repo: ICourseRefRepository,
         audit_service: AuditService,
     ) -> None:
         self._session = session
         self._sheet_repo = sheet_repo
         self._scheme_repo = scheme_repo
+        self._course_ref_repo = course_ref_repo
         self._audit = audit_service
 
     def enter_evaluation(
@@ -68,8 +89,6 @@ class GradeEntryService:
         expected_version: int,
         actor_id: str,
         actor_role: str,
-        course_teacher_id: str | None = None,
-        course_credits: int = 4,
     ) -> GradeSheet:
         role = actor_role.upper()
         if role not in {"TEACHER", "ADMIN"}:
@@ -79,8 +98,9 @@ class GradeEntryService:
         if sheet is None:
             raise SheetNotFoundError(f"Fiche de notes introuvable : {sheet_id}.")
 
-        if role == "TEACHER" and course_teacher_id is not None and course_teacher_id != actor_id:
-            raise NotCourseTeacherError("L'enseignant n'est pas responsable de cette UE.")
+        ref = check_teacher_owns_course(
+            self._course_ref_repo.get(sheet.course_id), sheet.course_id, role, actor_id
+        )
 
         old_eval = _serialize_eval(sheet, eval_type)
         old_average = str(sheet.average) if sheet.average is not None else None
@@ -92,7 +112,7 @@ class GradeEntryService:
         if scheme is not None:
             try:
                 strategy = AverageStrategyFactory.for_ue_type(scheme.ue_type)
-                sheet.compute(strategy=strategy, scheme=scheme, course_credits=course_credits)
+                sheet.compute(strategy=strategy, scheme=scheme, course_credits=ref.credits)
             except DomainCalculationError:
                 # Notes incomplètes ou absentes : la moyenne provisoire reste inchangée
                 pass
@@ -118,10 +138,13 @@ class GradeEntryService:
         academic_year: str,
         actor_id: str,
         actor_role: str,
-        course_credits: int,
     ) -> list[GradeSheet]:
         if actor_role.upper() != "ADMIN":
             raise ForbiddenActionError("Seul un administrateur peut publier les résultats d'une UE.")
+
+        ref = self._course_ref_repo.get(course_id)
+        if ref is None:
+            raise CourseRefNotFoundError(f"UE {course_id} non référencée dans le Grading Service.")
 
         scheme = self._scheme_repo.get_by_course_id(course_id)
         if scheme is None:
@@ -148,7 +171,7 @@ class GradeEntryService:
         for sheet in sheets:
             prev_version = sheet.version
             old_status = sheet.status.value
-            sheet.compute(strategy=strategy, scheme=scheme, course_credits=course_credits, now=now)
+            sheet.compute(strategy=strategy, scheme=scheme, course_credits=ref.credits, now=now)
             sheet.publish(actor_role=actor_role, now=now)
             self._sheet_repo.save(sheet, expected_version=prev_version)
 

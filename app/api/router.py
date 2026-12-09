@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import ActorContext, get_actor, get_db_session, get_services
+from app.repositories.interfaces.course_ref_repository import CourseRef
 from app.api.schemas import (
     ClaimCreateRequest,
     ClaimDecisionRequest,
@@ -17,6 +18,8 @@ from app.api.schemas import (
     SchemeResponse,
     SchemeUpsertRequest,
     TranscriptResponse,
+    CourseRefResponse,
+    CourseRefUpsertRequest,
 )
 from app.domain.entities.grade_sheet import GradeSheet, SheetNotEditableError
 from app.domain.entities.grading_scheme import InvalidSchemeError
@@ -27,6 +30,7 @@ from app.services.grade_entry_service import (
     NotCourseTeacherError,
     PublicationConflictError,
     SheetNotFoundError,
+    CourseRefNotFoundError,
 )
 from app.services.grading_scheme_service import (
     ForbiddenActionError,
@@ -35,11 +39,12 @@ from app.services.grading_scheme_service import (
 )
 from app.services.sheet_workflow_service import SubmissionIncompleteError
 
+
 router = APIRouter(prefix="/api/v1/grades", tags=["grades"])
 
 
 def _translate_domain_error(exc: Exception) -> HTTPException:
-    if isinstance(exc, ForbiddenActionError):
+    if isinstance(exc, (ForbiddenActionError, NotCourseTeacherError)):
         return HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
     if isinstance(exc, (SheetNotFoundError, SchemeNotFoundError, ClaimNotFoundError)):
         return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
@@ -49,24 +54,16 @@ def _translate_domain_error(exc: Exception) -> HTTPException:
             OptimisticLockError,
             SchemeLockedError,
             PublicationConflictError,
-            NotCourseTeacherError,
+            CourseRefNotFoundError,
             ClaimNotEligibleError,
             InvalidStateTransitionError,
             SheetNotEditableError,
         ),
     ):
         return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
-    if isinstance(
-        exc,
-        (
-            InvalidSchemeError,
-            SubmissionIncompleteError,
-            ValueError,
-        ),
-    ):
+    if isinstance(exc, (InvalidSchemeError, SubmissionIncompleteError, ValueError)):
         return HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
     return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
-
 
 @router.put("/schemes/{course_id}", response_model=SchemeResponse)
 def upsert_scheme(
@@ -98,6 +95,20 @@ def upsert_scheme(
         )
     except Exception as exc:
         raise _translate_domain_error(exc) from exc
+
+@router.put("/course-refs/{course_id}", response_model=CourseRefResponse)
+def upsert_course_ref(
+    course_id: UUID,
+    payload: CourseRefUpsertRequest,
+    session: Session = Depends(get_db_session),
+    actor: ActorContext = Depends(get_actor),
+) -> CourseRefResponse:
+    if actor.actor_role != "ADMIN":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Réservé à l'administrateur.")
+    services = get_services(session)
+    services.course_ref_repo.upsert(CourseRef(course_id=course_id, **payload.model_dump()))
+    session.commit()
+    return CourseRefResponse(course_id=course_id, **payload.model_dump())
 
 @router.post("/sheets", response_model=GradeSheetResponse, status_code=status.HTTP_201_CREATED)
 def create_sheet(
@@ -142,8 +153,6 @@ def enter_evaluation(
             expected_version=payload.expected_version,
             actor_id=actor.actor_id,
             actor_role=actor.actor_role,
-            course_teacher_id=payload.course_teacher_id,
-            course_credits=payload.course_credits,
         )
         return GradeSheetResponse.model_validate(sheet)
     except Exception as exc:
@@ -181,7 +190,6 @@ def publish_grades(
             academic_year=payload.academic_year,
             actor_id=actor.actor_id,
             actor_role=actor.actor_role,
-            course_credits=payload.course_credits,
         )
         return [GradeSheetResponse.model_validate(s) for s in sheets]
     except Exception as exc:

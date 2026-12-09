@@ -5,9 +5,10 @@ from uuid import UUID
 from sqlalchemy.orm import Session
 
 from app.domain.states import GradeSheetStatus
+from app.repositories.interfaces.course_ref_repository import ICourseRefRepository
 from app.repositories.interfaces.grade_sheet_repository import IGradeSheetRepository
 from app.services.audit_service import AuditService
-from app.services.grade_entry_service import NotCourseTeacherError, SheetNotFoundError
+from app.services.grade_entry_service import SheetNotFoundError, check_teacher_owns_course
 from app.services.grading_scheme_service import ForbiddenActionError
 
 
@@ -22,10 +23,12 @@ class SheetWorkflowService:
         self,
         session: Session,
         sheet_repo: IGradeSheetRepository,
+        course_ref_repo: ICourseRefRepository,
         audit_service: AuditService,
     ) -> None:
         self._session = session
         self._sheet_repo = sheet_repo
+        self._course_ref_repo = course_ref_repo
         self._audit = audit_service
 
     def submit_sheet(
@@ -33,7 +36,6 @@ class SheetWorkflowService:
         sheet_id: UUID,
         actor_id: str,
         actor_role: str,
-        course_teacher_id: str | None = None,
     ):
         role = actor_role.upper()
         if role not in {"TEACHER", "ADMIN"}:
@@ -43,8 +45,9 @@ class SheetWorkflowService:
         if sheet is None:
             raise SheetNotFoundError(f"Fiche introuvable : {sheet_id}.")
 
-        if role == "TEACHER" and course_teacher_id is not None and course_teacher_id != actor_id:
-            raise NotCourseTeacherError("L'enseignant n'est pas responsable de cette UE.")
+        check_teacher_owns_course(
+            self._course_ref_repo.get(sheet.course_id), sheet.course_id, role, actor_id
+        )
 
         if not sheet.evaluations:
             raise SubmissionIncompleteError("Impossible de soumettre une fiche sans aucune évaluation.")

@@ -58,14 +58,11 @@ class EvaluationEnterRequest(BaseModel):
     raw_score: Decimal | None = Field(default=None, ge=Decimal("0"), le=Decimal("20"))
     is_absent: bool = False
     expected_version: int = Field(ge=1)
-    course_teacher_id: str | None = None
-    course_credits: int = Field(default=4, ge=1)
 
 
 class PublishGradesRequest(BaseModel):
     course_id: UUID
     academic_year: str = Field(min_length=4, max_length=20)
-    course_credits: int = Field(ge=1)
 
 
 class ClaimCreateRequest(BaseModel):
@@ -100,3 +97,14 @@ class TranscriptResponse(BaseModel):
     academic_year: str
     total_credits: int
     content: dict
+    
+class CourseRefUpsertRequest(BaseModel):
+    code: str = Field(min_length=1, max_length=30)
+    title: str = Field(min_length=1, max_length=200)
+    credits: int = Field(ge=1)
+    teacher_id: str = Field(min_length=1, max_length=100)
+    status: str = "ACTIVE"
+
+
+class CourseRefResponse(CourseRefUpsertRequest):
+    course_id: UUID

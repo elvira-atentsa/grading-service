@@ -12,8 +12,10 @@ from app.domain.entities.grade_sheet import GradeSheet
 from app.domain.entities.grading_scheme import UEType
 from app.domain.value_objects import Score
 from app.models.grading_models import OutboxEventModel
+from app.repositories.implementations.course_ref_repository import SqlAlchemyCourseRefRepository
 from app.repositories.implementations.grade_sheet_repository import SqlAlchemyGradeSheetRepository
 from app.repositories.implementations.scheme_repository import SqlAlchemySchemeRepository
+from app.repositories.interfaces.course_ref_repository import CourseRef
 from app.services.audit_service import AuditService
 from app.services.grade_entry_service import GradeEntryService
 from app.services.grading_scheme_service import GradingSchemeService
@@ -35,12 +37,18 @@ def db_session() -> Session:
 def test_outbox_relay_publishes_pending_events_and_enforces_idempotency(db_session: Session) -> None:
     sheet_repo = SqlAlchemyGradeSheetRepository(db_session)
     scheme_repo = SqlAlchemySchemeRepository(db_session)
+    course_ref_repo = SqlAlchemyCourseRefRepository(db_session)
     audit_service = AuditService(db_session)
     scheme_service = GradingSchemeService(db_session, scheme_repo, sheet_repo)
-    entry_service = GradeEntryService(db_session, sheet_repo, scheme_repo, audit_service)
+    entry_service = GradeEntryService(db_session, sheet_repo, scheme_repo, course_ref_repo, audit_service)
     relay = OutboxRelayService(db_session)
 
     course_id = uuid4()
+    course_ref_repo.upsert(
+        CourseRef(course_id=course_id, code="INF4057", title="Architecture", credits=6, teacher_id="prof-1")
+    )
+    db_session.commit()
+
     scheme_service.upsert_scheme(
         course_id=course_id,
         ue_type=UEType.THEORY,
@@ -67,7 +75,6 @@ def test_outbox_relay_publishes_pending_events_and_enforces_idempotency(db_sessi
         academic_year="2026-2027",
         actor_id="admin-1",
         actor_role="ADMIN",
-        course_credits=6,
     )
 
     published_topics: list[str] = []

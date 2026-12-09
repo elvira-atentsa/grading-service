@@ -16,6 +16,7 @@ from app.services.grade_entry_service import GradeEntryService
 from app.services.grading_scheme_service import GradingSchemeService
 from app.services.sheet_workflow_service import SheetWorkflowService
 from app.services.transcript_service import TranscriptService
+from app.repositories.implementations.course_ref_repository import SqlAlchemyCourseRefRepository
 
 _SESSION_FACTORY: sessionmaker[Session] | None = None
 
@@ -56,6 +57,7 @@ class ServiceContainer:
     session: Session
     sheet_repo: SqlAlchemyGradeSheetRepository
     scheme_repo: SqlAlchemySchemeRepository
+    course_ref_repo: SqlAlchemyCourseRefRepository
     audit_service: AuditService
     scheme_service: GradingSchemeService
     entry_service: GradeEntryService
@@ -67,15 +69,17 @@ class ServiceContainer:
 def get_services(session: Session) -> ServiceContainer:
     sheet_repo = SqlAlchemyGradeSheetRepository(session)
     scheme_repo = SqlAlchemySchemeRepository(session)
+    course_ref_repo = SqlAlchemyCourseRefRepository(session)
     audit_service = AuditService(session)
     return ServiceContainer(
         session=session,
         sheet_repo=sheet_repo,
         scheme_repo=scheme_repo,
+        course_ref_repo=course_ref_repo,
         audit_service=audit_service,
         scheme_service=GradingSchemeService(session, scheme_repo, sheet_repo),
-        entry_service=GradeEntryService(session, sheet_repo, scheme_repo, audit_service),
-        workflow_service=SheetWorkflowService(session, sheet_repo, audit_service),
+        entry_service=GradeEntryService(session, sheet_repo, scheme_repo, course_ref_repo, audit_service),
+        workflow_service=SheetWorkflowService(session, sheet_repo, course_ref_repo, audit_service),
         claim_service=ClaimService(session, sheet_repo, audit_service),
         transcript_service=TranscriptService(session, sheet_repo),
     )

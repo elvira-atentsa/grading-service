@@ -13,8 +13,10 @@ from app.domain.entities.grading_scheme import UEType
 from app.domain.states import GradeSheetStatus
 from app.domain.value_objects import Score
 from app.models.grading_models import GradeAuditLogModel
+from app.repositories.implementations.course_ref_repository import SqlAlchemyCourseRefRepository
 from app.repositories.implementations.grade_sheet_repository import SqlAlchemyGradeSheetRepository
 from app.repositories.implementations.scheme_repository import SqlAlchemySchemeRepository
+from app.repositories.interfaces.course_ref_repository import CourseRef
 from app.services.audit_service import AuditService
 from app.services.claim_service import ClaimService
 from app.services.grade_entry_service import GradeEntryService
@@ -37,16 +39,22 @@ def db_session() -> Session:
 def test_claim_accepted_reopens_sheet_and_transcript_aggregates_credits(db_session: Session) -> None:
     sheet_repo = SqlAlchemyGradeSheetRepository(db_session)
     scheme_repo = SqlAlchemySchemeRepository(db_session)
+    course_ref_repo = SqlAlchemyCourseRefRepository(db_session)
     audit_service = AuditService(db_session)
 
     scheme_service = GradingSchemeService(db_session, scheme_repo, sheet_repo)
-    entry_service = GradeEntryService(db_session, sheet_repo, scheme_repo, audit_service)
+    entry_service = GradeEntryService(db_session, sheet_repo, scheme_repo, course_ref_repo, audit_service)
     claim_service = ClaimService(db_session, sheet_repo, audit_service)
     transcript_service = TranscriptService(db_session, sheet_repo)
 
     course_id = uuid4()
     student_id = "stu-2026-200"
     academic_year = "2026-2027"
+
+    course_ref_repo.upsert(
+        CourseRef(course_id=course_id, code="INF4057", title="Architecture", credits=6, teacher_id="teacher-1")
+    )
+    db_session.commit()
 
     scheme_service.upsert_scheme(
         course_id=course_id,
@@ -74,7 +82,6 @@ def test_claim_accepted_reopens_sheet_and_transcript_aggregates_credits(db_sessi
         academic_year=academic_year,
         actor_id="admin-1",
         actor_role="ADMIN",
-        course_credits=6,
     )
 
     # 1. Relevé de notes avant réouverture : 6 crédits acquis

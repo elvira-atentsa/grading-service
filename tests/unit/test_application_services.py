@@ -13,8 +13,10 @@ from app.domain.entities.grading_scheme import UEType
 from app.domain.states import GradeSheetStatus
 from app.domain.value_objects import Score
 from app.models.grading_models import GradeAuditLogModel, OutboxEventModel
+from app.repositories.implementations.course_ref_repository import SqlAlchemyCourseRefRepository
 from app.repositories.implementations.grade_sheet_repository import SqlAlchemyGradeSheetRepository
 from app.repositories.implementations.scheme_repository import SqlAlchemySchemeRepository
+from app.repositories.interfaces.course_ref_repository import CourseRef
 from app.services.audit_service import AuditService
 from app.services.grade_entry_service import GradeEntryService
 from app.services.grading_scheme_service import GradingSchemeService
@@ -35,12 +37,18 @@ def db_session() -> Session:
 def test_upsert_scheme_and_enter_evaluation_records_audit(db_session: Session) -> None:
     sheet_repo = SqlAlchemyGradeSheetRepository(db_session)
     scheme_repo = SqlAlchemySchemeRepository(db_session)
+    course_ref_repo = SqlAlchemyCourseRefRepository(db_session)
     audit_service = AuditService(db_session)
 
     scheme_service = GradingSchemeService(db_session, scheme_repo, sheet_repo)
-    entry_service = GradeEntryService(db_session, sheet_repo, scheme_repo, audit_service)
+    entry_service = GradeEntryService(db_session, sheet_repo, scheme_repo, course_ref_repo, audit_service)
 
     course_id = uuid4()
+    course_ref_repo.upsert(
+        CourseRef(course_id=course_id, code="INF4057", title="Architecture", credits=6, teacher_id="teacher-1")
+    )
+    db_session.commit()
+
     scheme_service.upsert_scheme(
         course_id=course_id,
         ue_type=UEType.THEORY,
@@ -66,8 +74,6 @@ def test_upsert_scheme_and_enter_evaluation_records_audit(db_session: Session) -
         expected_version=1,
         actor_id="teacher-1",
         actor_role="TEACHER",
-        course_teacher_id="teacher-1",
-        course_credits=6,
     )
 
     assert updated_sheet.version == 2
@@ -84,12 +90,18 @@ def test_upsert_scheme_and_enter_evaluation_records_audit(db_session: Session) -
 def test_publish_course_grades_updates_status_and_writes_outbox_events(db_session: Session) -> None:
     sheet_repo = SqlAlchemyGradeSheetRepository(db_session)
     scheme_repo = SqlAlchemySchemeRepository(db_session)
+    course_ref_repo = SqlAlchemyCourseRefRepository(db_session)
     audit_service = AuditService(db_session)
 
     scheme_service = GradingSchemeService(db_session, scheme_repo, sheet_repo)
-    entry_service = GradeEntryService(db_session, sheet_repo, scheme_repo, audit_service)
+    entry_service = GradeEntryService(db_session, sheet_repo, scheme_repo, course_ref_repo, audit_service)
 
     course_id = uuid4()
+    course_ref_repo.upsert(
+        CourseRef(course_id=course_id, code="INF4057", title="Architecture", credits=5, teacher_id="teacher-1")
+    )
+    db_session.commit()
+
     scheme_service.upsert_scheme(
         course_id=course_id,
         ue_type=UEType.THEORY,
@@ -116,7 +128,6 @@ def test_publish_course_grades_updates_status_and_writes_outbox_events(db_sessio
         academic_year="2026-2027",
         actor_id="admin-1",
         actor_role="ADMIN",
-        course_credits=5,
     )
 
     assert len(published) == 1
