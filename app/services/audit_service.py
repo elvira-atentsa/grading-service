@@ -3,13 +3,14 @@ from __future__ import annotations
 from typing import Any
 from uuid import UUID
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models.grading_models import GradeAuditLogModel
 
 
 class AuditService:
-    """Écrit des entrées immuables dans le journal d'audit grade_audit_logs."""
+    """Écrit et lit les entrées immuables du journal d'audit grade_audit_logs."""
 
     def __init__(self, session: Session) -> None:
         self._session = session
@@ -35,3 +36,11 @@ class AuditService:
         )
         self._session.add(entry)
         return entry
+
+    def list_for_sheet(self, sheet_id: UUID) -> list[GradeAuditLogModel]:
+        stmt = (
+            select(GradeAuditLogModel)
+            .where(GradeAuditLogModel.sheet_id == sheet_id)
+            .order_by(GradeAuditLogModel.created_at)
+        )
+        return list(self._session.scalars(stmt).all())

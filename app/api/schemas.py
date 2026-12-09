@@ -107,3 +107,29 @@ class CourseRefUpsertRequest(BaseModel):
 
 class CourseRefResponse(CourseRefUpsertRequest):
     course_id: UUID
+    
+class EvaluationResponse(BaseModel):
+    type: EvaluationType
+    score: Decimal | None
+    is_absent: bool
+    entered_by: str
+    entered_at: datetime
+
+
+class GradeSheetDetailResponse(GradeSheetResponse):
+    published_at: datetime | None = None
+    evaluations: list[EvaluationResponse] = Field(default_factory=list)
+
+
+class AuditEntryResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    sheet_id: UUID
+    actor_id: str
+    actor_role: str
+    action: str
+    old_value: dict | None
+    new_value: dict | None
+    reason: str | None
+    created_at: datetime

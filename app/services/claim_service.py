@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.domain.entities.claim import Claim, ClaimStatus
 from app.domain.states import GradeSheetStatus
-from app.models.grading_models import ClaimModel
+from app.models.grading_models import ClaimModel, CourseRefModel, GradeSheetModel
 from app.repositories.interfaces.grade_sheet_repository import IGradeSheetRepository
 from app.services.audit_service import AuditService
 from app.services.grade_entry_service import SheetNotFoundError
@@ -75,6 +75,36 @@ class ClaimService:
         )
         self._session.commit()
         return claim
+
+    def list_claims(
+        self,
+        actor_id: str,
+        actor_role: str,
+        status: ClaimStatus | None = None,
+        sheet_id: UUID | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[Claim]:
+        role = actor_role.upper()
+        stmt = select(ClaimModel)
+        if role == "STUDENT":
+            stmt = stmt.where(ClaimModel.student_id == actor_id)
+        elif role == "TEACHER":
+            stmt = (
+                stmt.join(GradeSheetModel, GradeSheetModel.id == ClaimModel.sheet_id)
+                .join(CourseRefModel, CourseRefModel.course_id == GradeSheetModel.course_id)
+                .where(CourseRefModel.teacher_id == actor_id)
+            )
+        elif role != "ADMIN":
+            raise ForbiddenActionError("Rôle non autorisé à consulter les réclamations.")
+
+        if status is not None:
+            stmt = stmt.where(ClaimModel.status == status)
+        if sheet_id is not None:
+            stmt = stmt.where(ClaimModel.sheet_id == sheet_id)
+
+        stmt = stmt.order_by(ClaimModel.created_at.desc()).limit(limit).offset(offset)
+        return [_claim_to_domain(m) for m in self._session.scalars(stmt).all()]
 
     def add_teacher_opinion(
         self,
